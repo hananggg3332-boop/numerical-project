@@ -218,3 +218,4 @@ def solve_bisection(
         "result": prev_c,
         "steps": steps,
     }
+    
