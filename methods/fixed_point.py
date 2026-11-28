@@ -1,138 +1,92 @@
 import math
-from typing import Any, Callable, Dict, List, Optional, Union
 
 
-SAFE_MATH_ENV: Dict[str, Any] = {
-    "sin": math.sin,
-    "cos": math.cos,
-    "tan": math.tan,
-    "exp": math.exp,
-    "log": math.log,
-    "log10": math.log10,
-    "sqrt": math.sqrt,
-    "abs": abs,
-    "pi": math.pi,
-    "e": math.e,
-}
+def fixed_point(g, x0, tolerance=1e-6, max_iterations=100):
+    steps = []
 
-
-def _to_float(val: Any) -> Optional[float]:
-    if isinstance(val, bool):
-        return None
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return None
-    if num != num or num in (float("inf"), float("-inf")):
-        return None
-    return num
-
-
-def _build_callable(func: Union[str, Callable[[float], float]]) -> Callable[[float], float]:
-    if callable(func):
-        return func
-
-    if not isinstance(func, str) or not func.strip():
-        raise ValueError("Equation/function cannot be empty.")
-
-    expr = func.strip().replace("^", "**")
-    compiled = compile(expr, "<fixed_point_expr>", "eval")
-
-    for name in compiled.co_names:
-        if name not in ("x",) and name not in SAFE_MATH_ENV:
-            raise ValueError(f"Unsupported symbol or function '{name}' in equation.")
-
-    def _g(x_val: float) -> float:
-        local_env = {"x": x_val}
-        return float(eval(compiled, {"__builtins__": {}}, {**SAFE_MATH_ENV, **local_env}))
-
-    return _g
-
-
-def solve_fixed_point(
-    func: Union[str, Callable[[float], float]],
-    x0: Any,
-    tol: Any = 1e-6,
-    max_iter: Any = 100,
-) -> Dict[str, Any]:
-    """Fixed-point iteration: x_{n+1} = g(x_n). `func` is g(x)."""
-    steps: List[Dict[str, Any]] = []
-
-    x_val = _to_float(x0)
-    if x_val is None:
+    if not callable(g):
         return {
             "ok": False,
-            "error": "Initial guess 'x0' must be a valid number.",
-            "result": None,
-            "steps": steps,
-        }
-
-    tol_val = _to_float(tol)
-    if tol_val is None or tol_val <= 0:
-        return {
-            "ok": False,
-            "error": "Tolerance (tol) must be a positive number.",
+            "error": "g must be a valid function.",
             "result": None,
             "steps": steps,
         }
 
     try:
-        if isinstance(max_iter, bool):
-            raise ValueError
-        max_iter_int = int(max_iter)
-        if max_iter_int <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
+        x0 = float(x0)
+        tolerance = float(tolerance)
+    except (ValueError, TypeError):
         return {
             "ok": False,
-            "error": "max_iter must be a positive integer.",
+            "error": "Initial value and tolerance must be numeric.",
             "result": None,
             "steps": steps,
         }
 
-    try:
-        g = _build_callable(func)
-    except Exception as exc:
+    if not math.isfinite(x0):
         return {
             "ok": False,
-            "error": f"Error evaluating function: {exc}",
+            "error": "Initial value must be finite.",
             "result": None,
             "steps": steps,
         }
 
-    for k in range(1, max_iter_int + 1):
+    if not math.isfinite(tolerance) or tolerance <= 0:
+        return {
+            "ok": False,
+            "error": "Tolerance must be a positive finite number.",
+            "result": None,
+            "steps": steps,
+        }
+
+    if (
+        isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, int)
+        or max_iterations <= 0
+    ):
+        return {
+            "ok": False,
+            "error": "Maximum iterations must be a positive integer.",
+            "result": None,
+            "steps": steps,
+        }
+
+    x_old = x0
+
+    for i in range(1, max_iterations + 1):
         try:
-            x_new = g(x_val)
-        except Exception as exc:
+            x_new = float(g(x_old))
+
+            if not math.isfinite(x_new):
+                return {
+                    "ok": False,
+                    "error": "Function produced a non-finite value.",
+                    "result": None,
+                    "steps": steps,
+                }
+        except Exception as e:
             return {
                 "ok": False,
-                "error": f"Error evaluating function at iteration {k}: {exc}",
+                "error": f"Function evaluation error: {e}",
                 "result": None,
                 "steps": steps,
             }
 
-        if _to_float(x_new) is None:
-            return {
-                "ok": False,
-                "error": f"Function produced invalid value (NaN/Inf) at iteration {k}. The iteration may be diverging.",
-                "result": None,
-                "steps": steps,
-            }
-
-        err_est = abs(x_new - x_val)
+        error = abs(x_new - x_old)
 
         steps.append(
             {
-                "iteration": k,
-                "summary": f"Iter {k}: x = {x_val:.6f}, g(x) = {x_new:.6f}, error = {err_est:.6e}",
-                "details": f"x_n={x_val:.6f}, x_(n+1)=g(x_n)={x_new:.6f}",
-                "x": x_val,
-                "gx": x_new,
-                "error_est": err_est,
+                "iteration": i,
+                "summary": f"Iteration {i}: Calculate new approximation.",
+                "details": (
+                    f"x{i} = g(x{i-1}) = {x_new:.10f}, "
+                    f"Error = |{x_new:.10f} - {x_old:.10f}| "
+                    f"= {error:.10f}"
+                ),
             }
         )
 
-        if err_est < tol_val:
+        if error < tolerance:
             return {
                 "ok": True,
                 "error": None,
@@ -140,11 +94,11 @@ def solve_fixed_point(
                 "steps": steps,
             }
 
-        x_val = x_new
+        x_old = x_new
 
     return {
         "ok": False,
-        "error": "Method did not converge within max_iter iterations.",
-        "result": x_val,
+        "error": "Method did not converge within maximum iterations.",
+        "result": x_old,
         "steps": steps,
     }
