@@ -48,7 +48,11 @@ def _play_alert_sound(root: Optional[tk.Tk] = None) -> None:
         pass
 
 
-def _load_function(rel_path: str, func_name: str, fallback_file: Optional[str] = None) -> Optional[Callable[..., Any]]:
+def _load_function(
+    rel_path: str,
+    func_name: str,
+    fallback_file: Optional[str] = None,
+) -> Optional[Callable[..., Any]]:
     base = Path(__file__).resolve().parent
     path = base / rel_path
     if not path.exists() and fallback_file:
@@ -72,8 +76,14 @@ def _load_function(rel_path: str, func_name: str, fallback_file: Optional[str] =
 
 false_position_fn = _load_function("methods/false-position.py", "false_position")
 fixed_point_fn = _load_function("methods/fixed_point.py", "fixed_point")
+newton_fn = _load_function("methods/newton.py", "solve_newton", fallback_file="methods/newton_raphson.py")
+secant_fn = _load_function("methods/secant.py", "solve_secant")
 thomas_fn = _load_function("methods/thomas.py.py", "thomas_algorithm", fallback_file="Thomas.py.py")
-thomas_validator_fn = _load_function("methods/thomas.py.py", "validate_thomas_inputs", fallback_file="Thomas.py.py")
+thomas_validator_fn = _load_function(
+    "methods/thomas.py.py",
+    "validate_thomas_inputs",
+    fallback_file="Thomas.py.py",
+)
 
 
 def _compile_expr(expr: str) -> Callable[[float], float]:
@@ -104,7 +114,10 @@ def _compile_expr(expr: str) -> Callable[[float], float]:
         if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Name) or node.func.id not in allowed_names or node.func.id == "x":
                 raise ValueError("Only standard math functions (like sin, cos, exp, log, sqrt) are allowed.")
-        if isinstance(node, (ast.Attribute, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        if isinstance(
+            node,
+            (ast.Attribute, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+        ):
             raise ValueError("Unsupported construct in math expression.")
     code_obj = compile(tree, "<expr>", "eval")
 
@@ -118,6 +131,14 @@ def _compile_expr(expr: str) -> Callable[[float], float]:
         return y_float
 
     return _eval_x
+
+
+def _numerical_derivative(f: Callable[[float], float], h: float = 1e-7) -> Callable[[float], float]:
+    def _df(x_val: float) -> float:
+        step = h * max(1.0, abs(x_val))
+        return (f(x_val + step) - f(x_val - step)) / (2.0 * step)
+
+    return _df
 
 
 def _normalize_solver_output(raw: Any) -> Dict[str, Any]:
@@ -148,16 +169,39 @@ def _format_step_item(step: Any, idx: int) -> str:
         parts: List[str] = []
         it_val = step.get("iter", step.get("iteration", step.get("k", idx)))
         parts.append(f"Iter {it_val}")
-        for key in ("x_old", "x_prev", "x", "x_new", "approx", "error", "err", "tol"):
+        for key in ("x_old", "x_prev", "x", "x_new", "x_next", "approx", "error", "err", "error_est", "tol"):
             if key in step and step[key] is not None:
                 val = step[key]
                 if isinstance(val, float):
                     parts.append(f"{key}={val:.6g}")
                 else:
                     parts.append(f"{key}={val}")
-        if "summary" in step and step["summary"]:
+        if "message" in step and step["message"]:
+            parts.append(str(step["message"]))
+        elif "summary" in step and step["summary"]:
             parts.append(str(step["summary"]))
-        extra_keys = [k for k in step.keys() if k not in {"iter", "iteration", "k", "x_old", "x_prev", "x", "x_new", "approx", "error", "err", "tol", "summary"}]
+        extra_keys = [
+            k
+            for k in step.keys()
+            if k
+            not in {
+                "iter",
+                "iteration",
+                "k",
+                "x_old",
+                "x_prev",
+                "x",
+                "x_new",
+                "x_next",
+                "approx",
+                "error",
+                "err",
+                "error_est",
+                "tol",
+                "message",
+                "summary",
+            }
+        ]
         for k in extra_keys:
             parts.append(f"{k}={step[k]}")
         return " | ".join(parts)
@@ -188,6 +232,93 @@ def _run_fixed_point(g_expr: str, x0: float, tolerance: float, max_iterations: i
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     return _normalize_solver_output(out)
+
+
+def _run_newton(
+    func_expr: str,
+    x0: float,
+    dfunc_expr: Optional[str],
+    tol: float,
+    max_iter: int,
+) -> Dict[str, Any]:
+    if newton_fn is None:
+        return {"ok": False, "error": "solve_newton function was not found in methods/newton.py."}
+    callable_f = _compile_expr(func_expr)
+    if dfunc_expr and dfunc_expr.strip():
+        callable_df: Optional[Callable[[float], float]] = _compile_expr(dfunc_expr.strip())
+    else:
+        callable_df = _numerical_derivative(callable_f)
+
+    try:
+        out = newton_fn(callable_f, x0, callable_df, tol, max_iter)
+    except TypeError:
+        try:
+            out = newton_fn(func_expr, x0, dfunc_expr, tol, max_iter)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return _normalize_solver_output(out)
+
+
+def _run_secant(func_expr: str, x0: float, x1: float, tol: float, max_iter: int) -> Dict[str, Any]:
+    if secant_fn is None:
+        return {"ok": False, "error": "solve_secant function was not found in methods/secant.py."}
+    callable_f = _compile_expr(func_expr)
+    try:
+        out = secant_fn(callable_f, x0, x1, tol, max_iter)
+    except TypeError:
+        out = secant_fn(func_expr, x0, x1, tol, max_iter)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return _normalize_solver_output(out)
+
+
+def _solve_lu_with_rhs(L: List[List[float]], U: List[List[float]], b: List[float]) -> List[float]:
+    n = len(b)
+    y = [0.0] * n
+    for i in range(n):
+        s = sum(L[i][j] * y[j] for j in range(i))
+        diag_l = L[i][i] if abs(L[i][i]) > 1e-15 else 1.0
+        y[i] = (b[i] - s) / diag_l
+
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        if abs(U[i][i]) <= 1e-15:
+            raise ZeroDivisionError(f"Zero pivot encountered in U[{i+1},{i+1}] during back-substitution.")
+        s = sum(U[i][j] * x[j] for j in range(i + 1, n))
+        x[i] = (y[i] - s) / U[i][i]
+    return x
+
+
+def _run_doolittle(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
+    try:
+        raw = doolittle_lu(A)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    if isinstance(raw, dict):
+        norm = _normalize_solver_output(raw)
+        if norm.get("ok") and norm.get("result") is None and "L" in raw and "U" in raw:
+            try:
+                norm["result"] = _solve_lu_with_rhs(raw["L"], raw["U"], b)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        return norm
+
+    if isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[0], list) and isinstance(raw[1], list):
+        L, U = raw
+        try:
+            sol = _solve_lu_with_rhs(L, U, b)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        steps = [
+            f"L = {[[round(v, 6) for v in row] for row in L]}",
+            f"U = {[[round(v, 6) for v in row] for row in U]}",
+        ]
+        return {"ok": True, "result": sol, "steps": steps}
+
+    return _normalize_solver_output(raw)
 
 
 def _run_thomas(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
@@ -233,6 +364,13 @@ def _run_thomas(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
 
 
 METHODS: Dict[str, Dict[str, Any]] = {
+    "Bisection Method": {
+        "tag": "Bracketing · Nonlinear Root",
+        "kind": "bracket",
+        "solver": solve_bisection,
+        "uses_iterations": True,
+        "desc": "Find a root of f(x) = 0 on interval [a, b] using bisection.",
+    },
     "False Position Method": {
         "tag": "Bracketing · Nonlinear Root",
         "kind": "bracket",
@@ -243,28 +381,40 @@ METHODS: Dict[str, Dict[str, Any]] = {
     "Fixed Point Iteration": {
         "tag": "Iterative · Nonlinear Root",
         "kind": "fixed_point",
-        "solver": lambda g, x0, tolerance, max_iterations: _run_fixed_point(g, x0, tolerance, max_iterations),
+        "solver": (
+            (lambda g, x0, tolerance, max_iterations: _run_fixed_point(g, x0, tolerance, max_iterations))
+            if fixed_point_fn is not None
+            else None
+        ),
         "uses_iterations": True,
         "desc": "Find a root x = g(x) starting from initial guess x0.",
     },
-    "Thomas Algorithm": {
-        "tag": "Direct · Tridiagonal System",
-        "kind": "linear",
-        "solver": _run_thomas,
-        "uses_iterations": False,
-        "desc": "Solve a tridiagonal linear system A·x = b using Thomas algorithm.",
-    },
-    "Bisection Method": {
-        "tag": "Bracketing · Nonlinear Root",
-        "kind": "bracket",
-        "solver": solve_bisection,
+    "Newton-Raphson Method": {
+        "tag": "Open · Nonlinear Root",
+        "kind": "newton",
+        "solver": (
+            (lambda f, x0, df, tol, max_iter: _run_newton(f, x0, df, tol, max_iter))
+            if newton_fn is not None
+            else None
+        ),
         "uses_iterations": True,
-        "desc": "Find a root of f(x) = 0 on interval [a, b] using bisection.",
+        "desc": "Find a root of f(x) = 0 using Newton-Raphson iteration from initial guess x0.",
+    },
+    "Secant Method": {
+        "tag": "Open · Nonlinear Root",
+        "kind": "secant",
+        "solver": (
+            (lambda f, x0, x1, tol, max_iter: _run_secant(f, x0, x1, tol, max_iter))
+            if secant_fn is not None
+            else None
+        ),
+        "uses_iterations": True,
+        "desc": "Approximate a root of f(x) = 0 iteratively using two initial guesses x0 and x1.",
     },
     "Doolittle's Method": {
         "tag": "Direct · LU Decomposition",
         "kind": "linear",
-        "solver": doolittle_lu,
+        "solver": _run_doolittle,
         "uses_iterations": False,
         "desc": "Solve the linear system A·x = b using Doolittle LU decomposition.",
     },
@@ -281,6 +431,13 @@ METHODS: Dict[str, Dict[str, Any]] = {
         "solver": solve_gauss_seidel,
         "uses_iterations": True,
         "desc": "Solve the linear system A·x = b iteratively using updated entries immediately.",
+    },
+    "Thomas Algorithm": {
+        "tag": "Direct · Tridiagonal System",
+        "kind": "linear",
+        "solver": _run_thomas,
+        "uses_iterations": False,
+        "desc": "Solve a tridiagonal linear system A·x = b using Thomas algorithm.",
     },
 }
 
@@ -302,7 +459,12 @@ def _set_invalid(widget: Optional[tk.Widget], bad: bool, normal_bg: str) -> None
         pass
 
 
-def _parse_float(raw: str, label: str, widget: Optional[tk.Widget] = None, normal_bg: str = THEME["white"]) -> float:
+def _parse_float(
+    raw: str,
+    label: str,
+    widget: Optional[tk.Widget] = None,
+    normal_bg: str = THEME["white"],
+) -> float:
     txt = raw.strip()
     if not txt:
         _set_invalid(widget, True, normal_bg)
@@ -319,7 +481,13 @@ def _parse_float(raw: str, label: str, widget: Optional[tk.Widget] = None, norma
     return val
 
 
-def _parse_int(raw: str, label: str, widget: Optional[tk.Widget] = None, min_val: int = 1, normal_bg: str = THEME["white"]) -> int:
+def _parse_int(
+    raw: str,
+    label: str,
+    widget: Optional[tk.Widget] = None,
+    min_val: int = 1,
+    normal_bg: str = THEME["white"],
+) -> int:
     txt = raw.strip()
     if not txt:
         _set_invalid(widget, True, normal_bg)
@@ -336,7 +504,12 @@ def _parse_int(raw: str, label: str, widget: Optional[tk.Widget] = None, min_val
     return val
 
 
-def _parse_expr(raw: str, label: str, widget: Optional[tk.Widget] = None, normal_bg: str = THEME["white"]) -> str:
+def _parse_expr(
+    raw: str,
+    label: str,
+    widget: Optional[tk.Widget] = None,
+    normal_bg: str = THEME["white"],
+) -> str:
     txt = raw.strip()
     if not txt:
         _set_invalid(widget, True, normal_bg)
@@ -402,8 +575,10 @@ def launch_app() -> None:
     selected_iter_var = tk.StringVar(value="1")
 
     func_var = tk.StringVar(value="x**3 - x - 2")
+    dfunc_var = tk.StringVar(value="3*x**2 - 1")
     a_var = tk.StringVar(value="1")
     b_var = tk.StringVar(value="2")
+    x1_var = tk.StringVar(value="2")
 
     last_steps: List[Any] = []
     last_inputs_text: str = ""
@@ -601,20 +776,24 @@ def launch_app() -> None:
         ui_refs = {}
         inputs_map = {}
 
-        if m_name == "Fixed Point Iteration" and func_var.get().strip() == "x**3 - x - 2":
+        kind = info["kind"]
+        if kind == "fixed_point" and func_var.get().strip() == "x**3 - x - 2":
             func_var.set("(x + 2)**(1/3)")
-            if a_var.get().strip() in ("", "0"):
-                a_var.set("1.5")
-        elif m_name in ("Bisection Method", "False Position Method") and func_var.get().strip() == "(x + 2)**(1/3)":
+            if a_var.get().strip() in ("", "1"):
+                a_var.set("0")
+        elif kind in ("bracket", "newton", "secant") and func_var.get().strip() == "(x + 2)**(1/3)":
             func_var.set("x**3 - x - 2")
             a_var.set("1")
             b_var.set("2")
 
-        kind = info["kind"]
         if kind == "linear":
-            tk.Label(header_right_opts, text="Size n", bg=THEME["bg_cream_alt"], fg=THEME["ink_dark"], font=f_lbl).pack(
-                side="left", padx=(0, 6)
-            )
+            tk.Label(
+                header_right_opts,
+                text="Size n",
+                bg=THEME["bg_cream_alt"],
+                fg=THEME["ink_dark"],
+                font=f_lbl,
+            ).pack(side="left", padx=(0, 6))
             sp_n = tk.Spinbox(
                 header_right_opts,
                 from_=2,
@@ -634,22 +813,57 @@ def launch_app() -> None:
             n = max(2, min(5, int(matrix_size_var.get())))
             names = var_labels(n)
 
-            c1 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=9)
+            c1 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=9,
+            )
             c1.pack(fill="x", pady=(0, 8))
             c1_top = tk.Frame(c1, bg=THEME["card_dark"])
             c1_top.pack(fill="x", pady=(0, 4))
-            tk.Label(c1_top, text="1 · COEFFICIENTS (A·x = b)", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_sec).pack(side="left")
+            tk.Label(
+                c1_top,
+                text="1 · COEFFICIENTS (A·x = b)",
+                bg=THEME["card_dark"],
+                fg=THEME["lavender"],
+                font=f_sec,
+            ).pack(side="left")
 
             if info["uses_iterations"]:
                 pbox = tk.Frame(c1_top, bg=THEME["card_dark"])
                 pbox.pack(side="right")
-                tk.Label(pbox, text="tol:", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc).pack(side="left")
-                etol = tk.Entry(pbox, textvariable=tol_var, width=8, bg=THEME["white"], fg=THEME["ink_dark"], relief="flat", font=(mono_font, 9, "bold"), justify="center")
+                tk.Label(pbox, text="tol:", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc).pack(
+                    side="left"
+                )
+                etol = tk.Entry(
+                    pbox,
+                    textvariable=tol_var,
+                    width=8,
+                    bg=THEME["white"],
+                    fg=THEME["ink_dark"],
+                    relief="flat",
+                    font=(mono_font, 9, "bold"),
+                    justify="center",
+                )
                 etol.pack(side="left", padx=(4, 10), ipady=1)
                 inputs_map["tol"] = etol
 
-                tk.Label(pbox, text="max_iter:", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc).pack(side="left")
-                emax = tk.Entry(pbox, textvariable=max_iter_var, width=5, bg=THEME["white"], fg=THEME["ink_dark"], relief="flat", font=(mono_font, 9, "bold"), justify="center")
+                tk.Label(pbox, text="max_iter:", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc).pack(
+                    side="left"
+                )
+                emax = tk.Entry(
+                    pbox,
+                    textvariable=max_iter_var,
+                    width=5,
+                    bg=THEME["white"],
+                    fg=THEME["ink_dark"],
+                    relief="flat",
+                    font=(mono_font, 9, "bold"),
+                    justify="center",
+                )
                 emax.pack(side="left", padx=(4, 0), ipady=1)
                 inputs_map["max_iter"] = emax
 
@@ -657,19 +871,37 @@ def launch_app() -> None:
             grid.pack(fill="x")
             for idx_c, vname in enumerate(names):
                 grid.columnconfigure(idx_c, weight=1)
-                tk.Label(grid, text=vname, bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).grid(row=0, column=idx_c, pady=(0, 2))
+                tk.Label(grid, text=vname, bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).grid(
+                    row=0, column=idx_c, pady=(0, 2)
+                )
             tk.Label(grid, text="", bg=THEME["card_dark"], width=3).grid(row=0, column=n)
             grid.columnconfigure(n + 1, weight=1)
-            tk.Label(grid, text="b", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_lbl).grid(row=0, column=n + 1, pady=(0, 2))
+            tk.Label(grid, text="b", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_lbl).grid(
+                row=0, column=n + 1, pady=(0, 2)
+            )
 
             if info["uses_iterations"]:
                 grid.columnconfigure(n + 2, weight=1)
-                tk.Label(grid, text="x0 (opt)", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc).grid(row=0, column=n + 2, pady=(0, 2))
+                tk.Label(
+                    grid,
+                    text="x0 (opt)",
+                    bg=THEME["card_dark"],
+                    fg=THEME["bg_cream_alt"],
+                    font=f_desc,
+                ).grid(row=0, column=n + 2, pady=(0, 2))
 
             for r in range(n):
                 row_e: List[tk.Entry] = []
                 for c in range(n):
-                    ent = tk.Entry(grid, bg=THEME["white"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_cell, justify="center")
+                    ent = tk.Entry(
+                        grid,
+                        bg=THEME["white"],
+                        fg=THEME["ink_dark"],
+                        insertbackground=THEME["ink_dark"],
+                        relief="flat",
+                        font=f_cell,
+                        justify="center",
+                    )
                     ent.grid(row=r + 1, column=c, sticky="ew", padx=4, pady=3, ipady=4)
                     if n == 3:
                         ent.insert(0, default_tri_A[r][c])
@@ -678,44 +910,121 @@ def launch_app() -> None:
                     row_e.append(ent)
                 matrix_cells.append(row_e)
 
-                tk.Label(grid, text="=", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_lbl).grid(row=r + 1, column=n, padx=4)
+                tk.Label(grid, text="=", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_lbl).grid(
+                    row=r + 1, column=n, padx=4
+                )
 
-                eb = tk.Entry(grid, bg=THEME["bg_cream"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_cell, justify="center")
+                eb = tk.Entry(
+                    grid,
+                    bg=THEME["bg_cream"],
+                    fg=THEME["ink_dark"],
+                    insertbackground=THEME["ink_dark"],
+                    relief="flat",
+                    font=f_cell,
+                    justify="center",
+                )
                 eb.grid(row=r + 1, column=n + 1, sticky="ew", padx=4, pady=3, ipady=4)
                 eb.insert(0, default_tri_b[r] if n == 3 else "10")
                 b_cells.append(eb)
 
                 if info["uses_iterations"]:
-                    ex0 = tk.Entry(grid, bg=THEME["white"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_cell, justify="center")
+                    ex0 = tk.Entry(
+                        grid,
+                        bg=THEME["white"],
+                        fg=THEME["ink_dark"],
+                        insertbackground=THEME["ink_dark"],
+                        relief="flat",
+                        font=f_cell,
+                        justify="center",
+                    )
                     ex0.grid(row=r + 1, column=n + 2, sticky="ew", padx=(8, 4), pady=3, ipady=4)
                     x0_cells.append(ex0)
 
-            c2 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=8)
+            c2 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=8,
+            )
             c2.pack(fill="both", expand=True, pady=(0, 8))
             c2_top = tk.Frame(c2, bg=THEME["card_dark"])
             c2_top.pack(fill="x", pady=(0, 4))
 
             left_c2 = tk.Frame(c2_top, bg=THEME["card_dark"])
             left_c2.pack(side="left", fill="x", expand=True)
-            tk.Label(left_c2, text="2 · STEPS & TRACE", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_sec, anchor="w").pack(fill="x")
-            ihdr = tk.Label(left_c2, text="Detailed steps will appear here after solving.", bg=THEME["card_dark"], fg=THEME["bg_cream_alt"], font=f_desc, anchor="w")
+            tk.Label(
+                left_c2,
+                text="2 · STEPS & TRACE",
+                bg=THEME["card_dark"],
+                fg=THEME["lavender"],
+                font=f_sec,
+                anchor="w",
+            ).pack(fill="x")
+            ihdr = tk.Label(
+                left_c2,
+                text="Detailed steps will appear here after solving.",
+                bg=THEME["card_dark"],
+                fg=THEME["bg_cream_alt"],
+                font=f_desc,
+                anchor="w",
+            )
             ihdr.pack(fill="x")
             ui_refs["iter_hdr"] = ihdr
 
             if info["uses_iterations"]:
                 ipick = tk.Frame(c2_top, bg=THEME["card_dark"])
                 ipick.pack(side="right")
-                tk.Label(ipick, text="Iteration k =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(side="left", padx=(0, 6))
-                sp_k = tk.Spinbox(ipick, from_=1, to=200, width=4, textvariable=selected_iter_var, command=lambda: render_iteration(selected_iter_var.get()), bg=THEME["white"], fg=THEME["ink_dark"], relief="flat", font=f_cell, justify="center")
+                tk.Label(ipick, text="Iteration k =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(
+                    side="left", padx=(0, 6)
+                )
+                sp_k = tk.Spinbox(
+                    ipick,
+                    from_=1,
+                    to=200,
+                    width=4,
+                    textvariable=selected_iter_var,
+                    command=lambda: render_iteration(selected_iter_var.get()),
+                    bg=THEME["white"],
+                    fg=THEME["ink_dark"],
+                    relief="flat",
+                    font=f_cell,
+                    justify="center",
+                )
                 sp_k.pack(side="left", ipady=1)
 
-            stxt = scrolledtext.ScrolledText(c2, height=3, bg=THEME["white"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_steps, padx=8, pady=5)
+            stxt = scrolledtext.ScrolledText(
+                c2,
+                height=3,
+                bg=THEME["white"],
+                fg=THEME["ink_dark"],
+                insertbackground=THEME["ink_dark"],
+                relief="flat",
+                font=f_steps,
+                padx=8,
+                pady=5,
+            )
             stxt.pack(fill="both", expand=True)
             ui_refs["steps_txt"] = stxt
 
-            c3 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=8)
+            c3 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=8,
+            )
             c3.pack(fill="x")
-            rtitle = tk.Label(c3, text="3 · RESULT", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_sec, anchor="w")
+            rtitle = tk.Label(
+                c3,
+                text="3 · RESULT",
+                bg=THEME["card_dark"],
+                fg=THEME["lavender"],
+                font=f_sec,
+                anchor="w",
+            )
             rtitle.pack(fill="x", pady=(0, 4))
             ui_refs["res_title"] = rtitle
 
@@ -725,18 +1034,40 @@ def launch_app() -> None:
                 rgrid.columnconfigure(idx_v, weight=1)
                 wrap = tk.Frame(rgrid, bg=THEME["card_dark"])
                 wrap.grid(row=0, column=idx_v, sticky="ew", padx=5)
-                tk.Label(wrap, text=f"{vname} =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(side="left", padx=(0, 6))
+                tk.Label(wrap, text=f"{vname} =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(
+                    side="left", padx=(0, 6)
+                )
                 rlbl = tk.Label(wrap, text="-", bg=THEME["white"], fg=THEME["ink_dark"], font=f_res, pady=4)
                 rlbl.pack(side="left", fill="x", expand=True)
                 result_labels.append(rlbl)
 
         else:
-            is_fp = kind == "fixed_point"
-            c1 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=10)
+            c1 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=10,
+            )
             c1.pack(fill="x", pady=(0, 8))
+
+            if kind == "fixed_point":
+                sec_header = "1 · FIXED POINT g(x) & GUESS x0"
+                weights = [3, 1, 1, 1]
+            elif kind == "newton":
+                sec_header = "1 · EQUATION f(x), DERIVATIVE f'(x) & GUESS x0"
+                weights = [3, 2, 1, 1, 1]
+            elif kind == "secant":
+                sec_header = "1 · EQUATION f(x) & INITIAL POINTS [x0, x1]"
+                weights = [3, 1, 1, 1, 1]
+            else:
+                sec_header = "1 · EQUATION f(x) & INTERVAL [xl, xu]"
+                weights = [3, 1, 1, 1, 1]
+
             tk.Label(
                 c1,
-                text="1 · FIXED POINT g(x) & GUESS x0" if is_fp else "1 · EQUATION f(x) & INTERVAL [xl, xu]",
+                text=sec_header,
                 bg=THEME["card_dark"],
                 fg=THEME["lavender"],
                 font=f_sec,
@@ -745,22 +1076,45 @@ def launch_app() -> None:
 
             row_eq = tk.Frame(c1, bg=THEME["card_dark"])
             row_eq.pack(fill="x")
-            for col_i, w_i in enumerate([3, 1, 1, 1] if is_fp else [3, 1, 1, 1, 1]):
+            for col_i, w_i in enumerate(weights):
                 row_eq.columnconfigure(col_i, weight=w_i)
 
             def _add_box(col: int, key: str, title: str, var: tk.StringVar) -> None:
                 box = tk.Frame(row_eq, bg=THEME["card_dark"])
                 box.grid(row=0, column=col, sticky="ew", padx=4)
-                tk.Label(box, text=title, bg=THEME["card_dark"], fg=THEME["white"], font=f_desc, anchor="w").pack(fill="x")
-                ent = tk.Entry(box, textvariable=var, bg=THEME["white"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_cell, justify="center")
+                tk.Label(box, text=title, bg=THEME["card_dark"], fg=THEME["white"], font=f_desc, anchor="w").pack(
+                    fill="x"
+                )
+                ent = tk.Entry(
+                    box,
+                    textvariable=var,
+                    bg=THEME["white"],
+                    fg=THEME["ink_dark"],
+                    insertbackground=THEME["ink_dark"],
+                    relief="flat",
+                    font=f_cell,
+                    justify="center",
+                )
                 ent.pack(fill="x", pady=(3, 0), ipady=5)
                 inputs_map[key] = ent
 
-            if is_fp:
+            if kind == "fixed_point":
                 _add_box(0, "func", "Function g(x)", func_var)
                 _add_box(1, "a", "Initial x0", a_var)
                 _add_box(2, "tol", "Tolerance", tol_var)
                 _add_box(3, "max_iter", "Max Iter", max_iter_var)
+            elif kind == "newton":
+                _add_box(0, "func", "Function f(x)", func_var)
+                _add_box(1, "dfunc", "Derivative f'(x) (opt)", dfunc_var)
+                _add_box(2, "a", "Initial x0", a_var)
+                _add_box(3, "tol", "Tolerance", tol_var)
+                _add_box(4, "max_iter", "Max Iter", max_iter_var)
+            elif kind == "secant":
+                _add_box(0, "func", "Function f(x)", func_var)
+                _add_box(1, "a", "Initial x0", a_var)
+                _add_box(2, "x1", "Initial x1", x1_var)
+                _add_box(3, "tol", "Tolerance", tol_var)
+                _add_box(4, "max_iter", "Max Iter", max_iter_var)
             else:
                 _add_box(0, "func", "Function f(x)", func_var)
                 _add_box(1, "a", "Lower xl", a_var)
@@ -768,19 +1122,59 @@ def launch_app() -> None:
                 _add_box(3, "tol", "Tolerance", tol_var)
                 _add_box(4, "max_iter", "Max Iter", max_iter_var)
 
-            c2 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=8)
+            c2 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=8,
+            )
             c2.pack(fill="both", expand=True, pady=(0, 8))
-            tk.Label(c2, text="2 · ITERATIONS", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_sec, anchor="w").pack(fill="x", pady=(0, 4))
-            stxt = scrolledtext.ScrolledText(c2, height=5, bg=THEME["white"], fg=THEME["ink_dark"], insertbackground=THEME["ink_dark"], relief="flat", font=f_steps, padx=8, pady=5)
+            tk.Label(
+                c2,
+                text="2 · ITERATIONS",
+                bg=THEME["card_dark"],
+                fg=THEME["lavender"],
+                font=f_sec,
+                anchor="w",
+            ).pack(fill="x", pady=(0, 4))
+            stxt = scrolledtext.ScrolledText(
+                c2,
+                height=5,
+                bg=THEME["white"],
+                fg=THEME["ink_dark"],
+                insertbackground=THEME["ink_dark"],
+                relief="flat",
+                font=f_steps,
+                padx=8,
+                pady=5,
+            )
             stxt.pack(fill="both", expand=True)
             ui_refs["steps_txt"] = stxt
 
-            c3 = tk.Frame(dynamic_area, bg=THEME["card_dark"], highlightbackground=THEME["card_border"], highlightthickness=1, padx=14, pady=8)
+            c3 = tk.Frame(
+                dynamic_area,
+                bg=THEME["card_dark"],
+                highlightbackground=THEME["card_border"],
+                highlightthickness=1,
+                padx=14,
+                pady=8,
+            )
             c3.pack(fill="x")
-            tk.Label(c3, text="3 · APPROXIMATE ROOT", bg=THEME["card_dark"], fg=THEME["lavender"], font=f_sec, anchor="w").pack(fill="x", pady=(0, 4))
+            tk.Label(
+                c3,
+                text="3 · APPROXIMATE ROOT",
+                bg=THEME["card_dark"],
+                fg=THEME["lavender"],
+                font=f_sec,
+                anchor="w",
+            ).pack(fill="x", pady=(0, 4))
             rrow = tk.Frame(c3, bg=THEME["card_dark"])
             rrow.pack(fill="x")
-            tk.Label(rrow, text="root x =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(side="left", padx=(0, 10))
+            tk.Label(rrow, text="root x =", bg=THEME["card_dark"], fg=THEME["white"], font=f_lbl).pack(
+                side="left", padx=(0, 10)
+            )
             rlbl = tk.Label(rrow, text="-", bg=THEME["white"], fg=THEME["ink_dark"], font=f_res, pady=4)
             rlbl.pack(side="left", fill="x", expand=True)
             result_labels.append(rlbl)
@@ -834,7 +1228,9 @@ def launch_app() -> None:
                         for idx_x, (raw_item, cell) in enumerate(zip(raw_x0, x0_cells)):
                             if not raw_item:
                                 _set_invalid(cell, True, THEME["white"])
-                                raise ValueError(f"Fill all initial guess cells or leave all x0 empty (missing x0[{idx_x+1}]).")
+                                raise ValueError(
+                                    f"Fill all initial guess cells or leave all x0 empty (missing x0[{idx_x+1}])."
+                                )
                             parsed_x0.append(_parse_float(raw_item, f"x0[{idx_x+1}]", cell, THEME["white"]))
                         x0_vals = parsed_x0
                     else:
@@ -860,6 +1256,40 @@ def launch_app() -> None:
                     raise ValueError("Tolerance must be greater than 0.")
                 last_inputs_text = f"g(x) = {g_str}\nx0 = {x0_v}, tolerance = {tol_v}, max_iterations = {max_v}"
                 res = solver(g_str, x0_v, tol_v, max_v)
+
+            elif kind == "newton":
+                f_str = _parse_expr(func_var.get(), "f(x)", inputs_map.get("func"))
+                raw_df = dfunc_var.get().strip()
+                df_str: Optional[str] = None
+                if raw_df:
+                    df_str = _parse_expr(raw_df, "f'(x)", inputs_map.get("dfunc"))
+                else:
+                    _set_invalid(inputs_map.get("dfunc"), False, THEME["white"])
+                x0_v = _parse_float(a_var.get(), "Initial x0", inputs_map.get("a"))
+                tol_v = _parse_float(tol_var.get(), "Tolerance", inputs_map.get("tol"))
+                max_v = _parse_int(max_iter_var.get(), "Max Iter", inputs_map.get("max_iter"), 1)
+                if tol_v <= 0:
+                    _set_invalid(inputs_map.get("tol"), True, THEME["white"])
+                    raise ValueError("Tolerance must be greater than 0.")
+                df_line = f"f'(x) = {df_str}\n" if df_str else "f'(x) = numerical approximation\n"
+                last_inputs_text = f"f(x) = {f_str}\n{df_line}x0 = {x0_v}, tol = {tol_v}, max_iter = {max_v}"
+                res = solver(f_str, x0_v, df_str, tol_v, max_v)
+
+            elif kind == "secant":
+                f_str = _parse_expr(func_var.get(), "f(x)", inputs_map.get("func"))
+                x0_v = _parse_float(a_var.get(), "Initial x0", inputs_map.get("a"))
+                x1_v = _parse_float(x1_var.get(), "Initial x1", inputs_map.get("x1"))
+                tol_v = _parse_float(tol_var.get(), "Tolerance", inputs_map.get("tol"))
+                max_v = _parse_int(max_iter_var.get(), "Max Iter", inputs_map.get("max_iter"), 1)
+                if abs(x1_v - x0_v) == 0.0:
+                    _set_invalid(inputs_map.get("a"), True, THEME["white"])
+                    _set_invalid(inputs_map.get("x1"), True, THEME["white"])
+                    raise ValueError("Initial guesses 'x0' and 'x1' must be distinct.")
+                if tol_v <= 0:
+                    _set_invalid(inputs_map.get("tol"), True, THEME["white"])
+                    raise ValueError("Tolerance must be greater than 0.")
+                last_inputs_text = f"f(x) = {f_str}\nx0 = {x0_v}, x1 = {x1_v}, tol = {tol_v}, max_iter = {max_v}"
+                res = solver(f_str, x0_v, x1_v, tol_v, max_v)
 
             else:
                 f_str = _parse_expr(func_var.get(), "f(x)", inputs_map.get("func"))
