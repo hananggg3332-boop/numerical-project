@@ -1,6 +1,8 @@
 # Numerical Studio
 
-A desktop calculator that solves root-finding problems and linear systems, shows every step, and exports the solution to PDF.
+Solves root-finding problems and linear systems with nine methods and shows every step. It comes as a web app that draws each iteration, and as a desktop app that exports the solution to PDF.
+
+![Web app drawing False Position](screenshots/web-root.png)
 
 ![False Position on x^3 - x - 2](screenshots/false-position.png)
 ![Thomas Algorithm on a 3x3 system](screenshots/thomas.png)
@@ -19,10 +21,12 @@ A desktop calculator that solves root-finding problems and linear systems, shows
 
 ```
 pip install -r requirements.txt
-python main.py
+streamlit run web_app.py
 ```
 
-Needs Python 3.10 or newer with Tkinter, which comes with the Windows installer. `fpdf2` is only used for the PDF export.
+That opens the web app. For the desktop app, run `python main.py`.
+
+Needs Python 3.10 or newer. The desktop app also needs Tkinter, which comes with the Windows installer. `fpdf2` is only used for the PDF export.
 
 Write powers as `x**3` or `x^3`. Functions such as `sin`, `cos`, `exp`, `log` and `sqrt` work.
 
@@ -41,7 +45,9 @@ python test_methods.py
 
 ## Files
 
-- `main.py`: window, input checks and PDF export
+- `web_app.py`: web app
+- `main.py`: desktop window, input checks and PDF export
+- `solvers.py`: the solver layer both apps share
 - `methods/`: one file per method
 - `validation.py`: input checks
 - `test_methods.py`: tests

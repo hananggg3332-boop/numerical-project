@@ -4,7 +4,7 @@ Run:  python test_methods.py
 """
 import unittest
 
-import main
+from solvers import METHODS
 from methods.jacobi import jacobi_method
 
 CUBIC = "x**3 - x - 2"
@@ -15,7 +15,7 @@ X = [1.0, 2.0, 3.0]
 
 
 def solve(method, *args):
-    return main.METHODS[method]["solver"](*args)
+    return METHODS[method]["solver"](*args)
 
 
 class RootFinding(unittest.TestCase):

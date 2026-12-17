@@ -103,6 +103,8 @@ def jacobi_method(
 
         steps.append({
             "iteration": k,
+            "values": x_new,
+            "error_est": max_diff,
             "summary": f"Iteration {k}: max diff = {max_diff:.6e}",
             "details": f"x = {[round(val, 6) for val in x_new]}",
         })

@@ -77,6 +77,8 @@ def fixed_point(g, x0, tolerance=1e-6, max_iterations=100):
         steps.append(
             {
                 "iteration": i,
+                "x_new": x_new,
+                "error_est": error,
                 "summary": f"Iteration {i}: Calculate new approximation.",
                 "details": (
                     f"x{i} = g(x{i-1}) = {x_new:.10f}, "
