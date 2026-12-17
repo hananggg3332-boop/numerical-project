@@ -1,5 +1,7 @@
 # Numerical Studio
 
+**Try it online:** https://numerical-hanan.streamlit.app
+
 Solves root-finding problems and linear systems with nine methods and shows every step. It comes as a web app that draws each iteration, and as a desktop app that exports the solution to PDF.
 
 ![Web app drawing False Position](screenshots/web-root.png)
