@@ -78,12 +78,7 @@ false_position_fn = _load_function("methods/false-position.py", "false_position"
 fixed_point_fn = _load_function("methods/fixed_point.py", "fixed_point")
 newton_fn = _load_function("methods/newton.py", "solve_newton", fallback_file="methods/newton_raphson.py")
 secant_fn = _load_function("methods/secant.py", "solve_secant")
-thomas_fn = _load_function("methods/thomas.py.py", "thomas_algorithm", fallback_file="Thomas.py.py")
-thomas_validator_fn = _load_function(
-    "methods/thomas.py.py",
-    "validate_thomas_inputs",
-    fallback_file="Thomas.py.py",
-)
+thomas_fn = _load_function("methods/thomas.py", "thomas_algorithm")
 
 
 def _compile_expr(expr: str) -> Callable[[float], float]:
@@ -299,11 +294,15 @@ def _run_doolittle(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
 
     if isinstance(raw, dict):
         norm = _normalize_solver_output(raw)
-        if norm.get("ok") and norm.get("result") is None and "L" in raw and "U" in raw:
+        factors = norm.get("result")
+        if norm.get("ok") and isinstance(factors, dict) and "L" in factors and "U" in factors:
             try:
-                norm["result"] = _solve_lu_with_rhs(raw["L"], raw["U"], b)
+                solution = _solve_lu_with_rhs(factors["L"], factors["U"], b)
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
+            steps = list(norm.get("steps") or [])
+            steps.append(f"Solve L*y = b, then U*x = y: x = {[round(v, 6) for v in solution]}")
+            return {"ok": True, "error": None, "result": solution, "steps": steps, "L": factors["L"], "U": factors["U"]}
         return norm
 
     if isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[0], list) and isinstance(raw[1], list):
@@ -323,14 +322,14 @@ def _run_doolittle(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
 
 def _run_thomas(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
     if thomas_fn is None:
-        return {"ok": False, "error": "thomas_algorithm function was not found in methods/thomas.py.py."}
+        return {"ok": False, "error": "thomas_algorithm function was not found in methods/thomas.py."}
     n = len(A)
     if n < 2:
         return {"ok": False, "error": "Matrix size n must be at least 2 for Thomas Algorithm."}
 
-    a_sub: List[float] = [0.0] + [A[i][i - 1] for i in range(1, n)]
+    a_sub: List[float] = [A[i][i - 1] for i in range(1, n)]
     b_diag: List[float] = [A[i][i] for i in range(n)]
-    c_sup: List[float] = [A[i][i + 1] for i in range(n - 1)] + [0.0]
+    c_sup: List[float] = [A[i][i + 1] for i in range(n - 1)]
     d_rhs: List[float] = list(b)
 
     for r in range(n):
@@ -340,12 +339,6 @@ def _run_thomas(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
                     "ok": False,
                     "error": f"Matrix is not tridiagonal: non-zero entry A[{r+1},{c+1}] = {A[r][c]} outside the three main diagonals.",
                 }
-
-    if thomas_validator_fn is not None:
-        try:
-            thomas_validator_fn(a_sub, b_diag, c_sup, d_rhs)
-        except Exception as exc:
-            return {"ok": False, "error": f"Thomas input validation failed: {exc}"}
 
     try:
         out = thomas_fn(a_sub, b_diag, c_sup, d_rhs)
@@ -361,6 +354,13 @@ def _run_thomas(A: List[List[float]], b: List[float]) -> Dict[str, Any]:
             f"RHS vector     d = {[round(v, 6) for v in d_rhs]}",
         ]
     return norm
+
+
+def _run_jacobi(
+    A: List[List[float]], b: List[float], x0: Optional[List[float]], tol: float, max_iter: int
+) -> Dict[str, Any]:
+    start = x0 if x0 is not None else [0.0] * len(b)
+    return jacobi_method(A, b, start, tol, max_iter)
 
 
 METHODS: Dict[str, Dict[str, Any]] = {
@@ -421,7 +421,7 @@ METHODS: Dict[str, Dict[str, Any]] = {
     "Jacobi's Method": {
         "tag": "Iterative · Linear System",
         "kind": "linear",
-        "solver": jacobi_method,
+        "solver": _run_jacobi,
         "uses_iterations": True,
         "desc": "Solve the linear system A·x = b iteratively using Jacobi's method.",
     },

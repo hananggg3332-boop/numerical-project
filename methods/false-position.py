@@ -44,7 +44,7 @@ def false_position(
                 "steps": steps,
             }
 
-        xr = xu - (fu * (xl - xu)) / (fu - fl)
+        xr = xu - (fu * (xl - xu)) / (fl - fu)
         fr = func(xr)
 
         approx_error: Optional[float] = None
@@ -84,7 +84,8 @@ def false_position(
 
     return {
         "success": True,
-        "error": "Reached max_iter before reaching tolerance.",
+        "error": None,
+        "warning": "Reached max_iter before reaching tolerance.",
         "root": xr,
         "iterations": max_iter,
         "steps": steps,
